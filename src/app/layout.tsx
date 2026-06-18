@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { Space_Grotesk, Urbanist } from "next/font/google";
 import { Toaster } from "sonner";
 
+import { Providers } from "@/components/providers";
+
 import "./globals.css";
 
 const displayFont = Space_Grotesk({
@@ -27,8 +29,10 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className={`${displayFont.variable} ${bodyFont.variable}`}>
-        {children}
-        <Toaster position="top-right" richColors />
+        <Providers>
+          {children}
+          <Toaster position="top-right" richColors />
+        </Providers>
       </body>
     </html>
   );

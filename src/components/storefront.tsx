@@ -2,6 +2,7 @@
 
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  LoaderCircle,
   Minus,
   Plus,
   Search,
@@ -12,17 +13,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { products, type Product } from "@/lib/data";
+import { useAddToCart, useCart, useCheckoutCart, useRemoveCartItem, useUpdateCartItem } from "@/hooks/use-cart";
+import { useProducts } from "@/hooks/use-products";
+import type { CartItemDto } from "@/lib/api";
 import { cn } from "@/lib/utils";
-
-type CartItem = {
-  product: Product;
-  quantity: number;
-};
 
 function formatPrice(value: number) {
   return new Intl.NumberFormat("en-US", {
@@ -33,64 +31,36 @@ function formatPrice(value: number) {
 }
 
 export function Storefront() {
-  const [cart, setCart] = useState<CartItem[]>([]);
   const [query, setQuery] = useState("");
   const [cartOpen, setCartOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
-  const [itemToRemove, setItemToRemove] = useState<CartItem | null>(null);
-  const [isCheckingOut, setIsCheckingOut] = useState(false);
+  const [itemToRemove, setItemToRemove] = useState<CartItemDto | null>(null);
 
-  const filteredProducts = useMemo(() => {
-    const keyword = query.trim().toLowerCase();
+  const productsQuery = useProducts(query);
+  const cartQuery = useCart();
+  const addToCartMutation = useAddToCart();
+  const updateCartItemMutation = useUpdateCartItem();
+  const removeCartItemMutation = useRemoveCartItem();
+  const checkoutMutation = useCheckoutCart();
 
-    if (!keyword) {
-      return products;
-    }
-
-    return products.filter((product) => {
-      const haystack = `${product.name} ${product.category} ${product.description}`.toLowerCase();
-      return haystack.includes(keyword);
-    });
-  }, [query]);
-
-  const totalQuantity = useMemo(
-    () => cart.reduce((total, item) => total + item.quantity, 0),
-    [cart],
-  );
-  const subtotal = useMemo(
-    () => cart.reduce((total, item) => total + item.product.price * item.quantity, 0),
-    [cart],
-  );
-
-  const addToCart = (product: Product) => {
-    setCart((currentCart) => {
-      const existingItem = currentCart.find((item) => item.product.id === product.id);
-
-      if (existingItem) {
-        return currentCart.map((item) =>
-          item.product.id === product.id
-            ? { ...item, quantity: item.quantity + 1 }
-            : item,
-        );
-      }
-
-      return [...currentCart, { product, quantity: 1 }];
-    });
-
-    toast.success(`${product.name} added to your cart`, {
-      description: "You can keep shopping or review your items any time.",
-    });
-  };
+  const filteredProducts = productsQuery.data ?? [];
+  const cart = cartQuery.data?.items ?? [];
+  const totalQuantity = cartQuery.data?.totalQuantity ?? 0;
+  const subtotal = cartQuery.data?.subtotal ?? 0;
+  const isCheckingOut = checkoutMutation.isPending;
+  const isCartBusy =
+    addToCartMutation.isPending ||
+    updateCartItemMutation.isPending ||
+    removeCartItemMutation.isPending;
 
   const updateQuantity = (productId: number, change: number) => {
-    setCart((currentCart) =>
-      currentCart
-        .map((item) =>
-          item.product.id === productId
-            ? { ...item, quantity: Math.max(item.quantity + change, 0) }
-            : item,
-        )
-        .filter((item) => item.quantity > 0),
+    updateCartItemMutation.mutate(
+      { productId, change },
+      {
+        onError: (error) => {
+          toast.error(error.message);
+        },
+      },
     );
   };
 
@@ -99,28 +69,33 @@ export function Storefront() {
       return;
     }
 
-    setCart((currentCart) =>
-      currentCart.filter((item) => item.product.id !== itemToRemove.product.id),
-    );
-    toast.info(`${itemToRemove.product.name} removed from your cart`);
-    setItemToRemove(null);
+    removeCartItemMutation.mutate(itemToRemove.product.id, {
+      onSuccess: () => {
+        toast.info(`${itemToRemove.product.name} removed from your cart`);
+        setItemToRemove(null);
+      },
+      onError: (error) => {
+        toast.error(error.message);
+      },
+    });
   };
 
-  const checkout = async () => {
+  const checkout = () => {
     if (cart.length === 0) {
       return;
     }
 
-    setIsCheckingOut(true);
-
-    await new Promise((resolve) => setTimeout(resolve, 1400));
-
-    setCart([]);
-    setIsCheckingOut(false);
-    setCheckoutOpen(false);
-    setCartOpen(false);
-    toast.success("Checkout complete", {
-      description: "This checkout is simulated, but the cart flow is working.",
+    checkoutMutation.mutate(undefined, {
+      onSuccess: () => {
+        setCheckoutOpen(false);
+        setCartOpen(false);
+        toast.success("Checkout complete", {
+          description: "Order was saved and cart has been cleared.",
+        });
+      },
+      onError: (error) => {
+        toast.error(error.message);
+      },
     });
   };
 
@@ -138,7 +113,7 @@ export function Storefront() {
                 Build a polished e-commerce cart in Next.js.
               </h1>
               <p className="mt-4 max-w-xl text-sm leading-6 text-slate-300 sm:text-base">
-                Search products, adjust quantity with reliable state updates, and guide users with dialogs plus notifications.
+                Products and cart now flow through Next.js API routes, Prisma, and TanStack Query hooks.
               </p>
             </div>
             <div className="flex flex-col gap-3 sm:flex-row">
@@ -171,57 +146,81 @@ export function Storefront() {
             <div>
               <h2 className="text-2xl font-semibold text-white">Featured Products</h2>
               <p className="mt-1 text-sm text-slate-400">
-                {filteredProducts.length} items ready to browse
+                {productsQuery.isLoading ? "Loading..." : `${filteredProducts.length} items ready to browse`}
               </p>
             </div>
           </div>
 
-          <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
-            {filteredProducts.map((product, index) => (
-              <motion.article
-                key={product.id}
-                animate={{ opacity: 1, y: 0 }}
-                className="group rounded-[28px] border border-white/10 bg-white/6 p-4 shadow-xl shadow-slate-950/20 backdrop-blur-xl"
-                initial={{ opacity: 0, y: 18 }}
-                transition={{ delay: index * 0.05, duration: 0.35 }}
-              >
-                <div
-                  className={cn(
-                    "flex h-52 items-end rounded-[22px] bg-gradient-to-br p-5 text-6xl shadow-inner shadow-black/10",
-                    product.accent,
-                  )}
+          {productsQuery.isLoading ? (
+            <div className="rounded-[28px] border border-white/10 bg-white/5 px-6 py-16 text-center text-slate-300">
+              <LoaderCircle className="mx-auto size-6 animate-spin" />
+              <p className="mt-4 text-sm">Loading products from the API...</p>
+            </div>
+          ) : productsQuery.isError ? (
+            <div className="rounded-[28px] border border-rose-400/20 bg-rose-500/10 px-6 py-16 text-center text-rose-100">
+              <p className="text-base font-semibold">Could not load products.</p>
+              <p className="mt-2 text-sm text-rose-100/80">{productsQuery.error.message}</p>
+            </div>
+          ) : (
+            <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
+              {filteredProducts.map((product, index) => (
+                <motion.article
+                  key={product.id}
+                  animate={{ opacity: 1, y: 0 }}
+                  className="group rounded-[28px] border border-white/10 bg-white/6 p-4 shadow-xl shadow-slate-950/20 backdrop-blur-xl"
+                  initial={{ opacity: 0, y: 18 }}
+                  transition={{ delay: index * 0.05, duration: 0.35 }}
                 >
-                  <div className="rounded-full bg-white/20 px-4 py-2 text-lg text-white backdrop-blur">
-                    {product.category}
-                  </div>
-                  <div className="ml-auto">{product.image}</div>
-                </div>
-                <div className="mt-5 flex items-start justify-between gap-4">
-                  <div>
-                    <h3 className="text-lg font-semibold text-white">{product.name}</h3>
-                    <p className="mt-2 text-sm leading-6 text-slate-300">{product.description}</p>
-                  </div>
-                  <div className="flex items-center gap-1 rounded-full border border-white/10 px-2 py-1 text-xs text-amber-200">
-                    <Star className="size-3.5 fill-current" />
-                    {product.rating}
-                  </div>
-                </div>
-                <div className="mt-5 flex items-center justify-between">
-                  <div className="text-2xl font-semibold text-white">{formatPrice(product.price)}</div>
-                  <button
-                    className="inline-flex items-center gap-2 rounded-full bg-sky-400 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-sky-300"
-                    onClick={() => addToCart(product)}
-                    type="button"
+                  <div
+                    className={cn(
+                      "flex h-52 items-end rounded-[22px] bg-gradient-to-br p-5 text-6xl shadow-inner shadow-black/10",
+                      product.accent,
+                    )}
                   >
-                    <ShoppingBag className="size-4" />
-                    Add
-                  </button>
-                </div>
-              </motion.article>
-            ))}
-          </div>
+                    <div className="rounded-full bg-white/20 px-4 py-2 text-lg text-white backdrop-blur">
+                      {product.category}
+                    </div>
+                    <div className="ml-auto">{product.image}</div>
+                  </div>
+                  <div className="mt-5 flex items-start justify-between gap-4">
+                    <div>
+                      <h3 className="text-lg font-semibold text-white">{product.name}</h3>
+                      <p className="mt-2 text-sm leading-6 text-slate-300">{product.description}</p>
+                    </div>
+                    <div className="flex items-center gap-1 rounded-full border border-white/10 px-2 py-1 text-xs text-amber-200">
+                      <Star className="size-3.5 fill-current" />
+                      {product.rating}
+                    </div>
+                  </div>
+                  <div className="mt-5 flex items-center justify-between">
+                    <div className="text-2xl font-semibold text-white">{formatPrice(product.price)}</div>
+                    <button
+                      className="inline-flex items-center gap-2 rounded-full bg-sky-400 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-sky-300 disabled:cursor-not-allowed disabled:opacity-60"
+                      disabled={addToCartMutation.isPending}
+                      onClick={() =>
+                        addToCartMutation.mutate(product.id, {
+                          onSuccess: () => {
+                            toast.success(`${product.name} added to your cart`, {
+                              description: "You can keep shopping or review your items any time.",
+                            });
+                          },
+                          onError: (error) => {
+                            toast.error(error.message);
+                          },
+                        })
+                      }
+                      type="button"
+                    >
+                      <ShoppingBag className="size-4" />
+                      Add
+                    </button>
+                  </div>
+                </motion.article>
+              ))}
+            </div>
+          )}
 
-          {filteredProducts.length === 0 ? (
+          {!productsQuery.isLoading && !productsQuery.isError && filteredProducts.length === 0 ? (
             <div className="mt-8 rounded-[28px] border border-dashed border-white/15 bg-white/5 px-6 py-12 text-center text-slate-300">
               No products match <span className="font-semibold text-white">&quot;{query}&quot;</span>.
             </div>
@@ -261,7 +260,12 @@ export function Storefront() {
               </div>
 
               <div className="mt-6 flex-1 space-y-4 overflow-y-auto pr-1">
-                {cart.length === 0 ? (
+                {cartQuery.isLoading ? (
+                  <div className="rounded-[28px] border border-white/10 bg-white/5 px-6 py-12 text-center text-sm text-slate-400">
+                    <LoaderCircle className="mx-auto size-5 animate-spin" />
+                    <p className="mt-3">Loading your cart...</p>
+                  </div>
+                ) : cart.length === 0 ? (
                   <div className="rounded-[28px] border border-dashed border-white/10 bg-white/5 px-6 py-12 text-center text-sm text-slate-400">
                     Your cart is empty. Add a few products to try the checkout flow.
                   </div>
@@ -302,7 +306,8 @@ export function Storefront() {
                           <div className="mt-4 flex items-center justify-between">
                             <div className="flex items-center gap-3 rounded-full border border-white/10 bg-slate-900/80 px-3 py-2">
                               <button
-                                className="rounded-full p-1 text-slate-200 transition hover:bg-white/10"
+                                className="rounded-full p-1 text-slate-200 transition hover:bg-white/10 disabled:opacity-50"
+                                disabled={isCartBusy}
                                 onClick={() => updateQuantity(item.product.id, -1)}
                                 type="button"
                               >
@@ -312,7 +317,8 @@ export function Storefront() {
                                 {item.quantity}
                               </span>
                               <button
-                                className="rounded-full p-1 text-slate-200 transition hover:bg-white/10"
+                                className="rounded-full p-1 text-slate-200 transition hover:bg-white/10 disabled:opacity-50"
+                                disabled={isCartBusy}
                                 onClick={() => updateQuantity(item.product.id, 1)}
                                 type="button"
                               >
@@ -345,11 +351,11 @@ export function Storefront() {
                 </div>
                 <button
                   className="mt-5 inline-flex w-full items-center justify-center rounded-full bg-sky-400 px-5 py-3 text-sm font-semibold text-slate-950 transition hover:bg-sky-300 disabled:cursor-not-allowed disabled:opacity-50"
-                  disabled={cart.length === 0}
+                  disabled={cart.length === 0 || isCheckingOut}
                   onClick={() => setCheckoutOpen(true)}
                   type="button"
                 >
-                  Proceed to Checkout
+                  {isCheckingOut ? "Processing..." : "Proceed to Checkout"}
                 </button>
               </div>
             </motion.aside>
@@ -364,6 +370,7 @@ export function Storefront() {
             ? `This will remove ${itemToRemove.product.name} from your shopping cart.`
             : ""
         }
+        isLoading={removeCartItemMutation.isPending}
         onConfirm={removeItem}
         onOpenChange={(open) => {
           if (!open) {
